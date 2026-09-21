@@ -37,7 +37,12 @@ function argAll(name: string): string[] {
 
 const cmd = process.argv[2];
 const at = arg("at");
-const h = new HEP();
+// O CAMINHO DO REGISTRO E' HONRADO EM TODOS OS SUBCOMANDOS. Antes, so' `tree`
+// lia --registry; os outros usavam o default em SILENCIO, entao um
+// --registry debug/... escrevia no registro errado sem avisar. Um registro de
+// debug a ir parar ao registro da ciencia e' a classe de erro em que o
+// consumidor adivinha, e a causa aparece longe do sintoma.
+const h = new HEP(arg("registry") ?? `${process.cwd()}/hep/registry.jsonl`);
 
 if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") { help(); process.exit(0); }
 

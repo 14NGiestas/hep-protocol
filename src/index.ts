@@ -149,7 +149,7 @@ export class HEP {
   propose(statement: string, prior: number, mechanism = "de-novo", parents: string[] = [], testable?: string, ts?: string): string {
     if (!VALID_MECH.has(mechanism as never)) throw new Error(`mechanism must be one of ${[...VALID_MECH].join(", ")}`);
     const id = hid();
-    this.append("propose", { hyp: id, statement, prior: Number(prior), mechanism, parents, testable_observable: testable, state: "proposed" }, ts);
+    this.append("propose", { hyp: id, statement, prior: Number(prior), mechanism, parents, testable_observable: testable ?? "", state: "proposed" }, ts);
     // alias for paper name
     return id;
   }
@@ -164,7 +164,7 @@ export class HEP {
       throw new Error(`refine rejected: parent ${parentHyp} has no evidence and no verdict (paper §4.1)`);
     }
     const id = hid();
-    this.append("refine", { hyp: id, parent: parentHyp, statement, prior: Number(prior), mechanism: "refine", parents: [parentHyp], testable_observable: testable, state: "proposed" }, ts);
+    this.append("refine", { hyp: id, parent: parentHyp, statement, prior: Number(prior), mechanism: "refine", parents: [parentHyp], testable_observable: testable ?? "", state: "proposed" }, ts);
     return id;
   }
   refine_hypothesis = this.refineHypothesis;
