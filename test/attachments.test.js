@@ -92,14 +92,14 @@ test("STRICT: checkAttachments acusa arquivo que saiu do git (untracked) mesmo c
   assert.equal(r.bad[0].why, "untracked (fora do git)");
 });
 
-test("--reproducible aceita saída untracked (h5), confere hash se presente e tolera ausência", () => {
+test("reproducible POR ARQUIVO aceita saída untracked (h5), confere hash se presente e tolera ausência", () => {
   const dir = mkdtempSync(join(tmpdir(), "hep-repro-"));
   const h5 = join(dir, "saida.h5");
   writeFileSync(h5, "binario-grande");
   const h = new HEP(join(dir, "registry.jsonl"));
   const id = h.propose("repro", 0.5);
   h.attachEvidence(id, "simulation", "supports", 0.5, 0.8, "saida gerada", "run.log",
-                   true, null, "", undefined, [h5], true);
+                   true, null, "", undefined, [{ path: h5, reproducible: true }]);
   const ev = JSON.parse(readFileSync(h.path, "utf8").trim().split("\n").pop());
   assert.equal(ev.payload.attachments[0].reproducible, true);
   assert.equal(h.checkAttachments().ok, true);
@@ -119,7 +119,28 @@ test("--reproducible aceita saída untracked (h5), confere hash se presente e to
   assert.equal(ins.attachments_summary.reproducible, 1);
 });
 
-test("CLI: evidence --file --reproducible grava pointer reproducível", () => {
+test("reproducible é POR ARQUIVO: mistura estrito + gerado no mesmo evidence", () => {
+  const { dir, annex, h, id } = setup();
+  const h5 = join(dir, "gerado.h5");
+  writeFileSync(h5, "h5");
+  h.attachEvidence(id, "analysis", "supports", 0.5, 0.5, "misto", "", false, null, "", undefined, [
+    annex,
+    { path: h5, reproducible: true },
+  ]);
+  const ev = JSON.parse(readFileSync(h.path, "utf8").trim().split("\n").pop());
+  assert.equal(ev.payload.attachments.length, 2);
+  assert.equal(ev.payload.attachments[0].path, annex);
+  assert.equal(ev.payload.attachments[0].reproducible, undefined);
+  assert.equal(ev.payload.attachments[1].path, h5);
+  assert.equal(ev.payload.attachments[1].reproducible, true);
+  // o h5 sem a marca continua sendo recusado (strict)
+  assert.throws(
+    () => h.attachEvidence(id, "analysis", "supports", 0.5, 0.5, "x", "", false, null, "", undefined, [h5]),
+    /untracked/,
+  );
+});
+
+test("CLI: evidence --reproducible-file marca só aquele arquivo", () => {
   const dir = mkdtempSync(join(tmpdir(), "hep-repro-cli-"));
   const reg = join(dir, "registry.jsonl");
   const h5 = join(dir, "out.h5");
@@ -129,7 +150,7 @@ test("CLI: evidence --file --reproducible grava pointer reproducível", () => {
   const out = run("propose", "--registry", reg, "--statement", "x", "--prior", "0.5");
   const id = out.match(/hyp_[0-9a-f]+/)[0];
   run("evidence", "--registry", reg, "--hyp", id, "--kind", "simulation", "--direction", "supports",
-      "--prior", "0.5", "--updated", "0.8", "--rationale", "r", "--file", h5, "--reproducible");
+      "--prior", "0.5", "--updated", "0.8", "--rationale", "r", "--reproducible-file", h5);
   const ev = JSON.parse(readFileSync(reg, "utf8").trim().split("\n").pop());
   assert.equal(ev.payload.attachments[0].reproducible, true);
   assert.equal(ev.payload.attachments[0].sha256.length, 64);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { HEP, parseFilterRepoCommitMap } from "./index.js";
-import type { CommitMapping } from "./index.js";
+import type { AttachmentInput, CommitMapping } from "./index.js";
 import { bestCkpt, colorsEnabled, loadNodes } from "./tree.js";
 import { renderTree } from "./tree.js";
 
@@ -9,7 +9,7 @@ function help() {
 
 Usage:
   hep propose  --statement "..." --prior 0.5 [--mechanism de-novo|inspired-by|refine|merge] [--parents hyp_a,hyp_b] [--testable "..."]
-  hep evidence --hyp hyp_XXXX --kind simulation --direction supports --prior 0.5 --updated 0.65 --rationale "..." [--source run.log] [--bpb 1.2] [--commit abc] [--file PATH ...] [--reproducible] [--no-validate]
+  hep evidence --hyp hyp_XXXX --kind simulation --direction supports --prior 0.5 --updated 0.65 --rationale "..." [--source run.log] [--bpb 1.2] [--commit abc] [--file PATH ...] [--reproducible-file PATH ...] [--no-validate]
   hep refine   --parent hyp_XXXX --statement "..." --prior 0.6 --rationale "..."
   hep merge    --parents hyp_a,hyp_b --statement "..." --prior 0.7 --rationale "..."
   hep transition --hyp hyp_XXXX --state supported|refuted|dormant|under_test|proposed
@@ -46,6 +46,17 @@ function flag(name: string): boolean { return process.argv.includes(`--${name}`)
 function argAll(name: string): string[] {
   const out: string[] = [];
   process.argv.forEach((a, i) => { if (a === `--${name}` && process.argv[i + 1]) out.push(process.argv[i + 1]); });
+  return out;
+}
+/** Anexos preservando a ordem: --file (estrito git) e --reproducible-file
+ *  (gerado/reproduzível) podem se misturar no mesmo comando. */
+function attachmentArgs(): AttachmentInput[] {
+  const out: AttachmentInput[] = [];
+  const argv = process.argv;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--file" && argv[i + 1]) out.push(argv[i + 1]);
+    else if (argv[i] === "--reproducible-file" && argv[i + 1]) out.push({ path: argv[i + 1], reproducible: true });
+  }
   return out;
 }
 function parseMapSpec(spec: string): CommitMapping {
@@ -88,7 +99,7 @@ try {
     const rationale = arg("rationale");
     if (!hyp || !direction || !prior || !updated || !rationale) throw new Error("--hyp --direction --prior --updated --rationale required");
     const validated = !flag("no-validate");
-    const ev = h.attachEvidence(hyp, kind, direction, Number(prior), Number(updated), rationale, arg("source") ?? "", validated, arg("bpb") ? Number(arg("bpb")) : null, arg("commit") ?? "", at, argAll("file"), flag("reproducible"));
+    const ev = h.attachEvidence(hyp, kind, direction, Number(prior), Number(updated), rationale, arg("source") ?? "", validated, arg("bpb") ? Number(arg("bpb")) : null, arg("commit") ?? "", at, attachmentArgs());
     console.log(`evidence recorded for ${hyp} (${(ev.payload as Record<string, unknown>)["direction"]}, validated=${validated})`);
   } else if (cmd === "refine") {
     const parent = arg("parent"); const statement = arg("statement"); const prior = arg("prior");

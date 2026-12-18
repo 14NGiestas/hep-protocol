@@ -251,6 +251,9 @@ export interface AttachmentPointer {
    *  o sha256 fica registrado para conferir a saída reproduzida. */
   reproducible?: boolean;
 }
+/** Entrada de anexo na API: string = estrito (git clean); objeto permite marcar
+ *  `reproducible` por arquivo (ex.: h5 gerado, imagem). */
+export type AttachmentInput = string | { path: string; reproducible?: boolean };
 
 function pointerOf(path: string): AttachmentPointer {
   const bytes = readFileSync(path);
@@ -387,19 +390,21 @@ export class HEP {
    * For computational/analytical evidence, agent must certify trustworthy (diagnostic);
    * uncertified is recorded as insufficient and leaves belief unchanged.
    */
-  attachEvidence(hyp: string, kind: string, direction: string, prior: number, updated: number, rationale: string, source = "", validated = true, bpb: number | null = null, commit = "", ts?: string, files: string[] = [], reproducible = false): HEPEvent {
+  attachEvidence(hyp: string, kind: string, direction: string, prior: number, updated: number, rationale: string, source = "", validated = true, bpb: number | null = null, commit = "", ts?: string, files: AttachmentInput[] = []): HEPEvent {
     if (!VALID_DIR.has(direction as never)) throw new Error(`direction must be one of ${[...VALID_DIR].join(", ")}`);
     const needsValidation = kind === "simulation" || kind === "experiment" || kind === "analysis";
     const effectiveUpdated = needsValidation && !validated ? Number(prior) : Number(updated);
     const payload: Record<string, unknown> = { hyp, kind, direction, prior: Number(prior), updated: effectiveUpdated, bpb, commit, rationale, source, validated, insufficient: needsValidation && !validated };
     // keep alias "evidence" for backward compat with hep.py logs
     if (files.length) {
-      // STRICT: anexo precisa estar versionado no Git e limpo no HEAD. Arquivo
-      // untracked/modificado não sobrevive a um clone; é mais estrito que o Nix
-      // (que ainda aceita working tree dirty de arquivo rastreado).
-      // EXCEÇÃO explícita: reproducible=true aceita saída gerada (ex.: h5) sem git;
-      // o sha256 fica registrado para conferir a reprodução do arquivo.
-      const ap = files.map((file) => {
+      // STRICT por arquivo: anexo precisa estar versionado no Git e limpo no HEAD.
+      // Arquivo untracked/modificado não sobrevive a um clone; é mais estrito que o
+      // Nix (que ainda aceita working tree dirty de arquivo rastreado).
+      // EXCEÇÃO por arquivo: {path, reproducible:true} aceita saída gerada (ex.: h5,
+      // imagem) sem git; o sha256 fica registrado para conferir a reprodução.
+      const ap = files.map((input) => {
+        const file = typeof input === "string" ? input : input.path;
+        const reproducible = typeof input === "object" && input !== null && input.reproducible === true;
         const gs = gitFileState(file);
         if (!reproducible && gs.status !== "clean") {
           throw new Error(`attachment must be committed and clean in git: ${file} [${gs.status}]${gs.error ? ` — ${gs.error}` : ""}`);
