@@ -137,6 +137,7 @@ export interface InspectAttachment {
   path: string;
   repo?: string;
   repo_path?: string;
+  reproducible?: boolean;
   location?: ResolvedAttachmentLocation;
   recorded: { sha256: string; size: number };
   current: AttachmentCurrentState;
@@ -165,6 +166,7 @@ export interface InspectReport {
   attachments_summary: {
     pointers: number; unique_paths: number; unique_hashes: number;
     ok: number; changed: number; missing: number;
+    reproducible: number;
     git_clean: number; untracked: number; dirty: number; outside_git: number;
   };
   attachment_versions: Record<string, AttachmentVersion[]>;
@@ -245,6 +247,9 @@ export interface AttachmentPointer {
   repo?: string;
   /** Path relativo à raiz do repo git (POSIX); path continua sendo o path gravado. */
   repo_path?: string;
+  /** Arquivo gerado/reproduzível (ex.: h5, log): não exige git tracked/clean;
+   *  o sha256 fica registrado para conferir a saída reproduzida. */
+  reproducible?: boolean;
 }
 
 function pointerOf(path: string): AttachmentPointer {
@@ -382,7 +387,7 @@ export class HEP {
    * For computational/analytical evidence, agent must certify trustworthy (diagnostic);
    * uncertified is recorded as insufficient and leaves belief unchanged.
    */
-  attachEvidence(hyp: string, kind: string, direction: string, prior: number, updated: number, rationale: string, source = "", validated = true, bpb: number | null = null, commit = "", ts?: string, files: string[] = []): HEPEvent {
+  attachEvidence(hyp: string, kind: string, direction: string, prior: number, updated: number, rationale: string, source = "", validated = true, bpb: number | null = null, commit = "", ts?: string, files: string[] = [], reproducible = false): HEPEvent {
     if (!VALID_DIR.has(direction as never)) throw new Error(`direction must be one of ${[...VALID_DIR].join(", ")}`);
     const needsValidation = kind === "simulation" || kind === "experiment" || kind === "analysis";
     const effectiveUpdated = needsValidation && !validated ? Number(prior) : Number(updated);
@@ -392,14 +397,17 @@ export class HEP {
       // STRICT: anexo precisa estar versionado no Git e limpo no HEAD. Arquivo
       // untracked/modificado não sobrevive a um clone; é mais estrito que o Nix
       // (que ainda aceita working tree dirty de arquivo rastreado).
+      // EXCEÇÃO explícita: reproducible=true aceita saída gerada (ex.: h5) sem git;
+      // o sha256 fica registrado para conferir a reprodução do arquivo.
       const ap = files.map((file) => {
         const gs = gitFileState(file);
-        if (gs.status !== "clean") {
+        if (!reproducible && gs.status !== "clean") {
           throw new Error(`attachment must be committed and clean in git: ${file} [${gs.status}]${gs.error ? ` — ${gs.error}` : ""}`);
         }
         const ptr = pointerOf(file);
         if (gs.repoId) ptr.repo = gs.repoId;
         if (gs.repoPath) ptr.repo_path = gs.repoPath;
+        if (reproducible) ptr.reproducible = true;
         return ptr;
       });
       (payload as Record<string, unknown>).attachments = ap;
@@ -895,6 +903,7 @@ export class HEP {
         };
         if (typeof a.repo === "string") entry.repo = a.repo;
         if (typeof a.repo_path === "string") entry.repo_path = a.repo_path;
+        if (a.reproducible) entry.reproducible = true;
         if (typeof p.kind === "string") entry.kind = p.kind;
         if (typeof p.direction === "string") entry.direction = p.direction;
         if (typeof p.validated === "boolean") entry.validated = p.validated;
@@ -944,6 +953,7 @@ export class HEP {
       ok: attachments.filter((a) => a.current.status === "ok").length,
       changed: attachments.filter((a) => a.current.status === "changed").length,
       missing: attachments.filter((a) => a.current.status === "missing").length,
+      reproducible: attachments.filter((a) => a.reproducible).length,
       git_clean: attachments.filter((a) => a.current.git?.status === "clean").length,
       untracked: attachments.filter((a) => a.current.git?.status === "untracked").length,
       dirty: attachments.filter((a) => a.current.git?.status === "dirty").length,
@@ -996,10 +1006,14 @@ export class HEP {
         checked += 1;
         const loc = this.resolveAttachmentLocationFrom(a, events);
         const path = loc.path;
-        if (!existsSync(path)) { bad.push({ hyp, path, why: "sumiu" }); continue; }
+        if (!existsSync(path)) {
+          if (!a.reproducible) bad.push({ hyp, path, why: "sumiu" });
+          continue;
+        }
         const now = pointerOf(path);
         if (now.sha256 !== a.sha256) { bad.push({ hyp, path, why: "conteudo mudou" }); continue; }
         if (now.size !== a.size) { bad.push({ hyp, path, why: "tamanho diferente" }); continue; }
+        if (a.reproducible) continue;
         pendingGit.push({ hyp, path });
       }
     }

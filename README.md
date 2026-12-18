@@ -95,10 +95,16 @@ with `--from-filter-repo`.
 committed at `HEAD`, and clean (`git diff HEAD` empty). Untracked, ignored, staged,
 dirty, or outside-git files are rejected — stricter than Nix flakes (which include
 tracked files with working-tree changes). This guarantees the pointer's `sha256`
-is reproducible from a clone; generated outputs must be committed if you want to
-attach them (otherwise attach only their hash/report). `attachments --check` and
-`inspect` flag untracked/dirty files too (`untracked (fora do git)`,
-`dirty (difere do HEAD)`).
+is reproducible from a clone.
+
+**Exception — `--reproducible`:** for generated outputs that cannot be committed
+(e.g. large `.h5` files), pass `hep evidence ... --file out.h5 --reproducible`
+(API: `attachEvidence(..., files, true)`). The pointer carries
+`reproducible: true`, skips the Git tracking requirement, and keeps `sha256`/`size`
+for checking a regenerated output. `attachments --check` still detects drift when
+the file exists (`conteudo mudou`), but a missing reproducible file is not an error
+(a clean clone need not contain generated outputs). `inspect` reports
+`reproducible` in the attachment and in `attachments_summary.reproducible`.
 
 `inspect` does not copy file contents: it reports the exact recorded `sha256` and
 size for each version, compares them with the file on disk, checks Git state, and

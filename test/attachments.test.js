@@ -3,10 +3,11 @@
 // nunca fonte de confianca (por isso adulterar a tabela nao salva um anexo adulterado).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, appendFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { HEP } from "../dist/index.js";
 
 function git(cwd, ...args) {
@@ -89,4 +90,47 @@ test("STRICT: checkAttachments acusa arquivo que saiu do git (untracked) mesmo c
   const r = h.checkAttachments();
   assert.equal(r.ok, false);
   assert.equal(r.bad[0].why, "untracked (fora do git)");
+});
+
+test("--reproducible aceita saída untracked (h5), confere hash se presente e tolera ausência", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hep-repro-"));
+  const h5 = join(dir, "saida.h5");
+  writeFileSync(h5, "binario-grande");
+  const h = new HEP(join(dir, "registry.jsonl"));
+  const id = h.propose("repro", 0.5);
+  h.attachEvidence(id, "simulation", "supports", 0.5, 0.8, "saida gerada", "run.log",
+                   true, null, "", undefined, [h5], true);
+  const ev = JSON.parse(readFileSync(h.path, "utf8").trim().split("\n").pop());
+  assert.equal(ev.payload.attachments[0].reproducible, true);
+  assert.equal(h.checkAttachments().ok, true);
+
+  // presente e diferente -> detecta drift
+  writeFileSync(h5, "outro binario");
+  const bad = h.checkAttachments();
+  assert.equal(bad.ok, false);
+  assert.equal(bad.bad[0].why, "conteudo mudou");
+
+  // ausente (clone limpo sem h5) é aceitável para anexo reproduzível
+  unlinkSync(h5);
+  assert.equal(h.checkAttachments().ok, true);
+  const ins = h.inspect();
+  assert.equal(ins.attachments[0].reproducible, true);
+  assert.equal(ins.attachments[0].current.status, "missing");
+  assert.equal(ins.attachments_summary.reproducible, 1);
+});
+
+test("CLI: evidence --file --reproducible grava pointer reproducível", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hep-repro-cli-"));
+  const reg = join(dir, "registry.jsonl");
+  const h5 = join(dir, "out.h5");
+  writeFileSync(h5, "h5");
+  const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  const run = (...args) => execFileSync(process.execPath, [cli, ...args], { encoding: "utf8" });
+  const out = run("propose", "--registry", reg, "--statement", "x", "--prior", "0.5");
+  const id = out.match(/hyp_[0-9a-f]+/)[0];
+  run("evidence", "--registry", reg, "--hyp", id, "--kind", "simulation", "--direction", "supports",
+      "--prior", "0.5", "--updated", "0.8", "--rationale", "r", "--file", h5, "--reproducible");
+  const ev = JSON.parse(readFileSync(reg, "utf8").trim().split("\n").pop());
+  assert.equal(ev.payload.attachments[0].reproducible, true);
+  assert.equal(ev.payload.attachments[0].sha256.length, 64);
 });

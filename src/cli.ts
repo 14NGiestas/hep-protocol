@@ -9,7 +9,7 @@ function help() {
 
 Usage:
   hep propose  --statement "..." --prior 0.5 [--mechanism de-novo|inspired-by|refine|merge] [--parents hyp_a,hyp_b] [--testable "..."]
-  hep evidence --hyp hyp_XXXX --kind simulation --direction supports --prior 0.5 --updated 0.65 --rationale "..." [--source run.log] [--bpb 1.2] [--commit abc] [--no-validate]
+  hep evidence --hyp hyp_XXXX --kind simulation --direction supports --prior 0.5 --updated 0.65 --rationale "..." [--source run.log] [--bpb 1.2] [--commit abc] [--file PATH ...] [--reproducible] [--no-validate]
   hep refine   --parent hyp_XXXX --statement "..." --prior 0.6 --rationale "..."
   hep merge    --parents hyp_a,hyp_b --statement "..." --prior 0.7 --rationale "..."
   hep transition --hyp hyp_XXXX --state supported|refuted|dormant|under_test|proposed
@@ -88,7 +88,7 @@ try {
     const rationale = arg("rationale");
     if (!hyp || !direction || !prior || !updated || !rationale) throw new Error("--hyp --direction --prior --updated --rationale required");
     const validated = !flag("no-validate");
-    const ev = h.attachEvidence(hyp, kind, direction, Number(prior), Number(updated), rationale, arg("source") ?? "", validated, arg("bpb") ? Number(arg("bpb")) : null, arg("commit") ?? "", at, argAll("file"));
+    const ev = h.attachEvidence(hyp, kind, direction, Number(prior), Number(updated), rationale, arg("source") ?? "", validated, arg("bpb") ? Number(arg("bpb")) : null, arg("commit") ?? "", at, argAll("file"), flag("reproducible"));
     console.log(`evidence recorded for ${hyp} (${(ev.payload as Record<string, unknown>)["direction"]}, validated=${validated})`);
   } else if (cmd === "refine") {
     const parent = arg("parent"); const statement = arg("statement"); const prior = arg("prior");
@@ -139,7 +139,7 @@ try {
       console.log(`commit aliases: ${ca.ok ? "ok" : "BAD"} (${ca.checked} checked)`);
       for (const e of ca.errors) console.error(`BAD ${e}`);
       const s = report.attachments_summary;
-      console.log(`attachments: ${s.pointers} pointer(s), ${s.unique_paths} path(s), ${s.unique_hashes} hash(es): ok=${s.ok} changed=${s.changed} missing=${s.missing} git(clean=${s.git_clean} untracked=${s.untracked} dirty=${s.dirty} outside=${s.outside_git})`);
+      console.log(`attachments: ${s.pointers} pointer(s), ${s.unique_paths} path(s), ${s.unique_hashes} hash(es): ok=${s.ok} changed=${s.changed} missing=${s.missing} reproducible=${s.reproducible} git(clean=${s.git_clean} untracked=${s.untracked} dirty=${s.dirty} outside=${s.outside_git})`);
       console.log(`hypotheses: ${Object.keys(report.hypotheses).length}   commits referenced: ${report.commits.length}`);
       for (const [id, d] of Object.entries(report.hypotheses)) {
         console.log(`  ${id}  ${d.state}  P=${d.belief.toFixed(2)}  evidence=${d.evidence.length}  ${d.statement.slice(0, 70)}`);
@@ -157,7 +157,7 @@ try {
         const cur = a.current.status === "ok" ? "ok" : a.current.status === "missing" ? "MISSING" : `CHANGED(now sha256=${a.current.sha256 ?? "?"} size=${a.current.size ?? "?"})`;
         const git = a.current.git ? `  git=${a.current.git.status}` : "";
         const loc = a.location?.moved ? `  located=${a.location.repo ?? "?"}:${a.location.path}` : "";
-        console.log(`  ${cur}${git}  seq=${a.seq}  ${a.hyp}  ${a.path}  sha256=${a.recorded.sha256}  size=${a.recorded.size}` + (a.commit_resolved ? `  commit->${a.commit_resolved.commit ?? "pruned"}` : "") + loc);
+        console.log(`  ${cur}${git}  seq=${a.seq}  ${a.hyp}  ${a.path}${a.reproducible ? "  (reproducible)" : ""}  sha256=${a.recorded.sha256}  size=${a.recorded.size}` + (a.commit_resolved ? `  commit->${a.commit_resolved.commit ?? "pruned"}` : "") + loc);
       }
       if (flag("events")) {
         console.log("events:");
