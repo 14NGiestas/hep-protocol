@@ -165,7 +165,7 @@ export interface InspectReport {
   attachments: InspectAttachment[];
   attachments_summary: {
     pointers: number; unique_paths: number; unique_hashes: number;
-    ok: number; changed: number; missing: number;
+    ok: number; changed: number; missing: number; missing_reproducible: number;
     reproducible: number;
     git_clean: number; untracked: number; dirty: number; outside_git: number;
   };
@@ -958,6 +958,7 @@ export class HEP {
       ok: attachments.filter((a) => a.current.status === "ok").length,
       changed: attachments.filter((a) => a.current.status === "changed").length,
       missing: attachments.filter((a) => a.current.status === "missing").length,
+      missing_reproducible: attachments.filter((a) => a.reproducible && a.current.status === "missing").length,
       reproducible: attachments.filter((a) => a.reproducible).length,
       git_clean: attachments.filter((a) => a.current.git?.status === "clean").length,
       untracked: attachments.filter((a) => a.current.git?.status === "untracked").length,
@@ -997,10 +998,20 @@ export class HEP {
   /** Reconfere TODO pointer de anexo do registry contra os arquivos em disco.
    *  E' a guarda que faltava: a prosa e os anexos nao estao na cadeia, mas os seus
    *  sha256 estao -- entao editar um anexo (ou um documento) passa a ser detectavel. */
-  checkAttachments(): { ok: boolean; checked: number; bad: { hyp: string; path: string; why: string }[] } {
+  checkAttachments(): {
+    ok: boolean;
+    checked: number;
+    /** Pointers cujo arquivo existe e cujo sha256/size foi conferido com sucesso. */
+    verified: number;
+    /** Anexos reproduzíveis ausentes: não são falha, mas o hash NÃO foi conferido. */
+    missingReproducible: { hyp: string; path: string }[];
+    bad: { hyp: string; path: string; why: string }[];
+  } {
     const bad: { hyp: string; path: string; why: string }[] = [];
+    const missingReproducible: { hyp: string; path: string }[] = [];
     let checked = 0;
-    if (!existsSync(this.path)) return { ok: true, checked: 0, bad };
+    let verified = 0;
+    if (!existsSync(this.path)) return { ok: true, checked: 0, verified: 0, missingReproducible, bad };
     const events = this.events();
     const pendingGit: { hyp: string; path: string }[] = [];
     for (const e of events) {
@@ -1012,12 +1023,14 @@ export class HEP {
         const loc = this.resolveAttachmentLocationFrom(a, events);
         const path = loc.path;
         if (!existsSync(path)) {
-          if (!a.reproducible) bad.push({ hyp, path, why: "sumiu" });
+          if (a.reproducible) missingReproducible.push({ hyp, path });
+          else bad.push({ hyp, path, why: "sumiu" });
           continue;
         }
         const now = pointerOf(path);
         if (now.sha256 !== a.sha256) { bad.push({ hyp, path, why: "conteudo mudou" }); continue; }
         if (now.size !== a.size) { bad.push({ hyp, path, why: "tamanho diferente" }); continue; }
+        verified += 1;
         if (a.reproducible) continue;
         pendingGit.push({ hyp, path });
       }
@@ -1036,7 +1049,7 @@ export class HEP {
         : `git: ${gs.status}`;
       bad.push({ hyp, path, why });
     }
-    return { ok: bad.length === 0, checked, bad };
+    return { ok: bad.length === 0, checked, verified, missingReproducible, bad };
   }
 
   /** Regenera o indice de anexos a partir dos EVENTOS (a tabela e' derivada, entao

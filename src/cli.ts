@@ -120,12 +120,19 @@ try {
   } else if (cmd === "attachments") {
     if (flag("check")) {
       const r = h.checkAttachments();
-      console.log(`checked ${r.checked} attachment pointer(s)`);
+      console.log(`checked ${r.checked} attachment pointer(s): ${r.verified} hash-verified, ${r.missingReproducible.length} missing reproducible (hash not verified)`);
       if (!r.ok) {
         for (const b of r.bad) console.error(`BAD ${b.hyp} ${b.path} (${b.why})`);
         process.exit(1);
       }
-      console.log("all attachments match their recorded sha256");
+      for (const m of r.missingReproducible) {
+        console.log(`ABSENT ${m.hyp} ${m.path} (reproducible file not present; sha256 NOT checked — regenerate and rerun to verify)`);
+      }
+      if (r.missingReproducible.length) {
+        console.log(`all ${r.verified} present attachment(s) match their recorded sha256; ${r.missingReproducible.length} absent reproducible file(s) could not be verified`);
+      } else {
+        console.log("all attachments match their recorded sha256");
+      }
     } else {
       console.log(`wrote ${h.rebuildAttachmentsIndex()} pointer(s) to the attachment index`);
     }
@@ -165,7 +172,10 @@ try {
         }
       }
       for (const a of report.attachments) {
-        const cur = a.current.status === "ok" ? "ok" : a.current.status === "missing" ? "MISSING" : `CHANGED(now sha256=${a.current.sha256 ?? "?"} size=${a.current.size ?? "?"})`;
+        const cur = a.current.status === "ok" ? "ok"
+          : a.current.status === "missing"
+            ? (a.reproducible ? "MISSING(absent,reproducible;sha256-not-verified)" : "MISSING")
+            : `CHANGED(now sha256=${a.current.sha256 ?? "?"} size=${a.current.size ?? "?"})`;
         const git = a.current.git ? `  git=${a.current.git.status}` : "";
         const loc = a.location?.moved ? `  located=${a.location.repo ?? "?"}:${a.location.path}` : "";
         console.log(`  ${cur}${git}  seq=${a.seq}  ${a.hyp}  ${a.path}${a.reproducible ? "  (reproducible)" : ""}  sha256=${a.recorded.sha256}  size=${a.recorded.size}` + (a.commit_resolved ? `  commit->${a.commit_resolved.commit ?? "pruned"}` : "") + loc);

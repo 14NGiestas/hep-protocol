@@ -102,21 +102,30 @@ test("reproducible POR ARQUIVO aceita saída untracked (h5), confere hash se pre
                    true, null, "", undefined, [{ path: h5, reproducible: true }]);
   const ev = JSON.parse(readFileSync(h.path, "utf8").trim().split("\n").pop());
   assert.equal(ev.payload.attachments[0].reproducible, true);
-  assert.equal(h.checkAttachments().ok, true);
+  const good = h.checkAttachments();
+  assert.equal(good.ok, true);
+  assert.equal(good.verified, 1);
+  assert.equal(good.missingReproducible.length, 0);
 
   // presente e diferente -> detecta drift
   writeFileSync(h5, "outro binario");
   const bad = h.checkAttachments();
   assert.equal(bad.ok, false);
   assert.equal(bad.bad[0].why, "conteudo mudou");
+  assert.equal(bad.verified, 0);
 
-  // ausente (clone limpo sem h5) é aceitável para anexo reproduzível
+  // ausente (clone limpo sem h5) é aceitável, mas REPORTADO como não verificado
   unlinkSync(h5);
-  assert.equal(h.checkAttachments().ok, true);
+  const missing = h.checkAttachments();
+  assert.equal(missing.ok, true);
+  assert.equal(missing.verified, 0);
+  assert.equal(missing.missingReproducible.length, 1);
+  assert.equal(missing.missingReproducible[0].path, h5);
   const ins = h.inspect();
   assert.equal(ins.attachments[0].reproducible, true);
   assert.equal(ins.attachments[0].current.status, "missing");
   assert.equal(ins.attachments_summary.reproducible, 1);
+  assert.equal(ins.attachments_summary.missing_reproducible, 1);
 });
 
 test("reproducible é POR ARQUIVO: mistura estrito + gerado no mesmo evidence", () => {
@@ -154,4 +163,10 @@ test("CLI: evidence --reproducible-file marca só aquele arquivo", () => {
   const ev = JSON.parse(readFileSync(reg, "utf8").trim().split("\n").pop());
   assert.equal(ev.payload.attachments[0].reproducible, true);
   assert.equal(ev.payload.attachments[0].sha256.length, 64);
+  // check CLI explicita que o arquivo reproduzível ausente NÃO foi verificado
+  unlinkSync(h5);
+  const chk = run("attachments", "--check", "--registry", reg);
+  assert.match(chk, /0 hash-verified, 1 missing reproducible \(hash not verified\)/);
+  assert.match(chk, /ABSENT .*sha256 NOT checked/);
+  assert.match(chk, /could not be verified/);
 });

@@ -103,11 +103,16 @@ be committed (e.g. large `.h5` files, PNG/PDF figures, logs), pass
 each, in any order). Only the marked file gets `reproducible: true` and skips the
 Git tracking requirement; `--file` entries stay strict. API:
 `attachEvidence(..., [tracked, { path: "out.h5", reproducible: true }])`.
-The pointer keeps `sha256`/`size` for checking a regenerated output.
-`attachments --check` still detects drift when the file exists (`conteudo mudou`),
-but a missing reproducible file is not an error (a clean clone need not contain
-generated outputs). `inspect` reports `reproducible` in the attachment and in
-`attachments_summary.reproducible`.
+The pointer keeps `sha256`/`size` as a checksum for the regenerated output.
+
+`attachments --check` behavior for a reproducible pointer:
+- file present and matching -> counted in `verified`;
+- file present and different -> `BAD ... (conteudo mudou)` (drift);
+- file absent -> NOT a failure (clean clone need not contain generated outputs),
+  but reported explicitly in `missingReproducible` and as `ABSENT ... sha256 NOT
+  checked`; the CLI never claims those files were verified. `inspect` shows
+  `MISSING(absent,reproducible;sha256-not-verified)` and
+  `attachments_summary.missing_reproducible`.
 
 `inspect` does not copy file contents: it reports the exact recorded `sha256` and
 size for each version, compares them with the file on disk, checks Git state, and
