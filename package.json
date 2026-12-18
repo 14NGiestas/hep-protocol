@@ -1,7 +1,7 @@
 {
   "name": "hep-protocol",
-  "version": "0.1.4",
-  "description": "Hypothesis Evolution Protocol \u2014 auditable event-sourced registry (arXiv:2607.09195v1)",
+  "version": "0.2.0",
+  "description": "Hypothesis Evolution Protocol — auditable event-sourced registry (arXiv:2607.09195v1)",
   "type": "module",
   "bin": {
     "hep": "dist/cli.js"

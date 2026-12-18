@@ -51,9 +51,37 @@ hep transition --hyp hyp_abc123 --state dormant
 # read
 hep status                 # table: hyp, state, belief, mechanism
 hep list --json
-hep get --hyp hyp_abc123
+hep get --hyp hyp_abc123 [--resolve-commits] [--repo cheesyham]
 hep verify                 # checks hash chain: registry ok / BAD at seq N
+
+# inspect / audit / time travel
+hep inspect --registry hep/registry.jsonl [--hyp hyp_abc123] [--repo cheesyham] [--json]
+hep inspect --at-seq 200   # replay the state as of event seq 200
+hep inspect --at-time 2026-09-15T00:00:00Z --json
+# shows hypotheses, every attachment pointer (recorded sha256/size vs current
+# file status ok/changed/missing), attachment versions per path, commits with
+# alias resolution, and the selected raw timeline events (--events).
+
+# history rewrite: append-only commit aliases (evidence stays untouched)
+hep commit-map --repo cheesyham --from-filter-repo .git/filter-repo/commit-map \
+               --reason "git filter-repo (code-only)" --archive cheesyham-archive
+hep commit-map --repo cheesyham --map <old>=<new> --map <old2>=pruned
+hep commit-map --list [--repo cheesyham] [--json]
+hep resolve-commit <sha> [--repo cheesyham] [--json]
+hep check-commits
 ```
+
+History rewrites (`git filter-repo`, split repos, remote changes) must not edit old
+evidence: `commit-map` appends a `commit_alias` event inside the same hash chain.
+Old SHAs stay as the historical record; `resolve-commit` / `inspect` / `get
+--resolve-commits` resolve them forward (`old -> new` or `old -> pruned`). Pruned
+commits have `new: null` plus an optional archive/reason pointer. The format
+`git filter-repo` writes (`.git/filter-repo/commit-map`, all-zero `new` = pruned)
+can be imported directly with `--from-filter-repo`.
+
+`inspect` does not copy file contents: it reports the exact recorded `sha256` and
+size for each version, compares them with the file on disk, and lets you find the
+right bytes in the repo/git history/archive. It is read-only and supports JSON.
 
 Mechanisms: `de-novo` | `inspired-by` (provenance-only, gen 0) | `refine` (parent+1) | `merge` (max(parents)+1)  
 Kinds: `simulation` `experiment` `literature` `derivation` `analysis`  
@@ -75,6 +103,12 @@ const h3 = hep.mergeHypotheses([h1, h2], "governing rule", 0.81);
 
 console.log(hep.status());
 console.log(hep.verify()); // { ok: true }
+
+// history rewrite (append-only)
+hep.recordCommitMap("cheesyham", [{ old: oldSha, new: newSha }], { reason: "filter-repo" });
+hep.resolveCommit(oldSha, { repo: "cheesyham" }); // { commit: newSha, status: "rewritten", ... }
+const audit = hep.inspect({ repo: "cheesyham" });  // attachments + versions + commits + timeline
+const past = hep.inspect({ atSeq: 200, repo: "cheesyham" }); // state as of seq 200
 ```
 
 Registry is `hep/registry.jsonl` — append-only, `sha256(prev + stableStringify(payload))` with Python `json.dumps(sort_keys=True, ensure_ascii=True)` compat. Existing `hep.py` logs read verbatim.

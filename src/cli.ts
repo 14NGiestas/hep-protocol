@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { HEP } from "./index.js";
+import { HEP, parseFilterRepoCommitMap } from "./index.js";
+import type { CommitMapping } from "./index.js";
 import { bestCkpt, colorsEnabled, loadNodes } from "./tree.js";
 import { renderTree } from "./tree.js";
 
@@ -13,8 +14,17 @@ Usage:
   hep merge    --parents hyp_a,hyp_b --statement "..." --prior 0.7 --rationale "..."
   hep transition --hyp hyp_XXXX --state supported|refuted|dormant|under_test|proposed
   hep list [--json]
-  hep get --hyp hyp_XXXX
+  hep get --hyp hyp_XXXX [--resolve-commits] [--repo NAME]
   hep attachments [--check]  # regenera (ou confere) o indice de anexos do registry
+  hep inspect [--hyp ID] [--at-seq N] [--at-time ISO] [--repo NAME] [--events] [--json]
+      Visao completa: estado das hipoteses, anexos (sha256/size gravado vs. atual),
+      versoes historicas por path, commits referenciados/aliases e timeline.
+      --at-seq/--at-time fazem replay do estado naquele evento/data.
+  hep commit-map --repo NAME (--map OLD=NEW|pruned ... | --from-filter-repo FILE)
+                 [--repo-url-before URL] [--repo-url-after URL] [--archive NAME] [--reason "..."]
+  hep commit-map --list [--repo NAME]
+  hep resolve-commit <sha> [--repo NAME] [--json]
+  hep check-commits          # valida o grafo de aliases de commit
   hep verify
   hep status
   hep tree [--registry PATH] [--type auto|hep|ckpt] [--no-color]
@@ -33,6 +43,14 @@ function argAll(name: string): string[] {
   const out: string[] = [];
   process.argv.forEach((a, i) => { if (a === `--${name}` && process.argv[i + 1]) out.push(process.argv[i + 1]); });
   return out;
+}
+function parseMapSpec(spec: string): CommitMapping {
+  const i = spec.indexOf("=");
+  if (i <= 0 || i === spec.length - 1) throw new Error(`--map expects OLD=NEW or OLD=pruned (got "${spec}")`);
+  const old = spec.slice(0, i).trim();
+  const val = spec.slice(i + 1).trim();
+  if (/^(pruned|deleted|null)$/i.test(val) || /^0+$/.test(val)) return { old, new: null, status: "pruned" };
+  return { old, new: val, status: "rewritten" };
 }
 
 const cmd = process.argv[2];
@@ -91,6 +109,98 @@ try {
     } else {
       console.log(`wrote ${h.rebuildAttachmentsIndex()} pointer(s) to the attachment index`);
     }
+  } else if (cmd === "inspect") {
+    const report = h.inspect({
+      hyp: arg("hyp"),
+      atSeq: arg("at-seq") !== undefined ? Number(arg("at-seq")) : undefined,
+      atTime: arg("at-time"),
+      repo: arg("repo"),
+    });
+    if (flag("json")) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      const c = report.chain;
+      console.log(`registry: ${report.registry}`);
+      const cut = report.cutoff;
+      console.log(`events: ${cut.total_events} total, ${cut.selected_events} selected` +
+        (cut.atSeq !== undefined ? ` (at-seq ${cut.atSeq})` : "") +
+        (cut.atTime !== undefined ? ` (at-time ${cut.atTime})` : ""));
+      console.log(`chain: ${c.ok ? "ok" : `BAD at seq ${c.badSeq}`}${c.legacy ? ` (${c.legacy} legacy v1 events)` : ""}`);
+      const ca = report.commit_aliases;
+      console.log(`commit aliases: ${ca.ok ? "ok" : "BAD"} (${ca.checked} checked)`);
+      for (const e of ca.errors) console.error(`BAD ${e}`);
+      const s = report.attachments_summary;
+      console.log(`attachments: ${s.pointers} pointer(s), ${s.unique_paths} path(s), ${s.unique_hashes} hash(es): ok=${s.ok} changed=${s.changed} missing=${s.missing}`);
+      console.log(`hypotheses: ${Object.keys(report.hypotheses).length}   commits referenced: ${report.commits.length}`);
+      for (const [id, d] of Object.entries(report.hypotheses)) {
+        console.log(`  ${id}  ${d.state}  P=${d.belief.toFixed(2)}  evidence=${d.evidence.length}  ${d.statement.slice(0, 70)}`);
+      }
+      if (report.commits.length) {
+        console.log("commits:");
+        for (const cr of report.commits) {
+          if (cr.error) { console.log(`  ${cr.sha}  BAD ${cr.error}`); continue; }
+          const r = cr.resolved!;
+          const target = r.status === "unmapped" ? r.original : `${r.original} -> ${r.commit ?? "pruned"} (${r.status}${r.repo ? `; ${r.repo}` : ""})`;
+          console.log(`  ${target}  evidence=${cr.evidence_count}`);
+        }
+      }
+      for (const a of report.attachments) {
+        const cur = a.current.status === "ok" ? "ok" : a.current.status === "missing" ? "MISSING" : `CHANGED(now sha256=${a.current.sha256 ?? "?"} size=${a.current.size ?? "?"})`;
+        console.log(`  ${cur}  seq=${a.seq}  ${a.hyp}  ${a.path}  sha256=${a.recorded.sha256}  size=${a.recorded.size}` + (a.commit_resolved ? `  commit->${a.commit_resolved.commit ?? "pruned"}` : ""));
+      }
+      if (flag("events")) {
+        console.log("events:");
+        for (const ev of report.events) {
+          const p = ev.payload as Record<string, unknown>;
+          const extra = p.hyp ? ` hyp=${p.hyp}` : "";
+          console.log(`  seq=${ev.seq} ${ev.ts} ${ev.type}${extra}`);
+        }
+      }
+    }
+  } else if (cmd === "commit-map") {
+    if (flag("list")) {
+      const maps = h.listCommitMaps(arg("repo"));
+      if (flag("json")) console.log(JSON.stringify(maps, null, 2));
+      else {
+        for (const ev of maps) {
+          console.log(`seq ${ev.seq} ${ev.ts} repo=${ev.payload.repo} mappings=${ev.payload.map.length}`);
+          for (const m of ev.payload.map) {
+            console.log(`  ${m.old} -> ${m.new ?? "pruned"}${m.archive ? ` (archive: ${m.archive})` : ""}`);
+          }
+        }
+      }
+    } else {
+      const repo = arg("repo");
+      if (!repo) throw new Error("--repo required");
+      const maps: CommitMapping[] = argAll("map").map(parseMapSpec);
+      const fr = arg("from-filter-repo");
+      if (fr) maps.push(...parseFilterRepoCommitMap(fr));
+      if (!maps.length) throw new Error("provide --map OLD=NEW|pruned or --from-filter-repo FILE");
+      const ev = h.recordCommitMap(repo, maps, {
+        repoUrlBefore: arg("repo-url-before"),
+        repoUrlAfter: arg("repo-url-after"),
+        archive: arg("archive"),
+        reason: arg("reason"),
+        ts: at,
+      });
+      console.log(`recorded ${maps.length} commit mapping(s) for ${repo} (seq ${ev.seq})`);
+    }
+  } else if (cmd === "resolve-commit") {
+    const pos = process.argv[3] && !process.argv[3].startsWith("-") ? process.argv[3] : undefined;
+    const sha = arg("commit") ?? pos;
+    if (!sha) throw new Error("resolve-commit needs a SHA (positional or --commit)");
+    const r = h.resolveCommit(sha, { repo: arg("repo") });
+    if (flag("json")) console.log(JSON.stringify(r, null, 2));
+    else if (r.status === "unmapped") console.log(`${r.original} (unmapped)`);
+    else console.log(`${r.original} -> ${r.commit ?? "pruned"} (${r.status}${r.repo ? `; repo ${r.repo}` : ""})`);
+  } else if (cmd === "check-commits") {
+    const r = h.checkCommitAliases();
+    console.log(`checked ${r.checked} commit mapping(s)`);
+    if (!r.ok) {
+      for (const e of r.errors) console.error(`BAD ${e}`);
+      process.exit(1);
+    }
+    console.log("commit aliases ok");
   } else if (cmd === "list" || cmd === "status") {
     const s = h.status();
     if (flag("json")) { console.log(JSON.stringify(s, null, 2)); }
@@ -104,7 +214,9 @@ try {
     }
   } else if (cmd === "get") {
     const hyp = arg("hyp"); if (!hyp) throw new Error("--hyp required");
-    const r = h.getHypothesis(hyp);
+    const r = h.getHypothesis(hyp, flag("resolve-commits")
+      ? { resolveCommits: true, repo: arg("repo") }
+      : undefined);
     if (!r) { console.error(`not found: ${hyp}`); process.exit(1); }
     console.log(JSON.stringify(r, null, 2));
   } else if (cmd === "tree") {
