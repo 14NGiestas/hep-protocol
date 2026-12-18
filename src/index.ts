@@ -998,7 +998,7 @@ export class HEP {
   /** Reconfere TODO pointer de anexo do registry contra os arquivos em disco.
    *  E' a guarda que faltava: a prosa e os anexos nao estao na cadeia, mas os seus
    *  sha256 estao -- entao editar um anexo (ou um documento) passa a ser detectavel. */
-  checkAttachments(): {
+  checkAttachments(opts: { requirePresent?: boolean } = {}): {
     ok: boolean;
     checked: number;
     /** Pointers cujo arquivo existe e cujo sha256/size foi conferido com sucesso. */
@@ -1023,8 +1023,12 @@ export class HEP {
         const loc = this.resolveAttachmentLocationFrom(a, events);
         const path = loc.path;
         if (!existsSync(path)) {
-          if (a.reproducible) missingReproducible.push({ hyp, path });
-          else bad.push({ hyp, path, why: "sumiu" });
+          if (a.reproducible) {
+            missingReproducible.push({ hyp, path });
+            if (opts.requirePresent) bad.push({ hyp, path, why: "reproduzivel ausente (sha256 nao verificado)" });
+          } else {
+            bad.push({ hyp, path, why: "sumiu" });
+          }
           continue;
         }
         const now = pointerOf(path);

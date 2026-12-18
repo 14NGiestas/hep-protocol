@@ -15,7 +15,7 @@ Usage:
   hep transition --hyp hyp_XXXX --state supported|refuted|dormant|under_test|proposed
   hep list [--json]
   hep get --hyp hyp_XXXX [--resolve-commits] [--repo NAME]
-  hep attachments [--check]  # regenera (ou confere) o indice de anexos do registry
+  hep attachments [--check] [--require-present]  # regenera/confere o indice de anexos; --require-present transforma reproduzivel ausente em erro
   hep inspect [--hyp ID] [--at-seq N] [--at-time ISO] [--repo NAME] [--events] [--json]
       Visao completa: estado das hipoteses, anexos (sha256/size gravado vs. atual),
       versoes historicas por path, commits referenciados/aliases e timeline.
@@ -119,7 +119,7 @@ try {
     console.log(`transitioned ${hyp} -> ${state}`);
   } else if (cmd === "attachments") {
     if (flag("check")) {
-      const r = h.checkAttachments();
+      const r = h.checkAttachments({ requirePresent: flag("require-present") });
       console.log(`checked ${r.checked} attachment pointer(s): ${r.verified} hash-verified, ${r.missingReproducible.length} missing reproducible (hash not verified)`);
       if (!r.ok) {
         for (const b of r.bad) console.error(`BAD ${b.hyp} ${b.path} (${b.why})`);

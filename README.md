@@ -53,6 +53,7 @@ hep status                 # table: hyp, state, belief, mechanism
 hep list --json
 hep get --hyp hyp_abc123 [--resolve-commits] [--repo cheesyham]
 hep verify                 # checks hash chain: registry ok / BAD at seq N
+hep attachments --check [--require-present]
 
 # inspect / audit / time travel
 hep inspect --registry hep/registry.jsonl [--hyp hyp_abc123] [--repo cheesyham] [--json]
@@ -108,9 +109,12 @@ The pointer keeps `sha256`/`size` as a checksum for the regenerated output.
 `attachments --check` behavior for a reproducible pointer:
 - file present and matching -> counted in `verified`;
 - file present and different -> `BAD ... (conteudo mudou)` (drift);
-- file absent -> NOT a failure (clean clone need not contain generated outputs),
-  but reported explicitly in `missingReproducible` and as `ABSENT ... sha256 NOT
-  checked`; the CLI never claims those files were verified. `inspect` shows
+- file absent -> NOT a failure by default (clean clone need not contain generated
+  outputs), but reported explicitly in `missingReproducible` and as `ABSENT ...
+  sha256 NOT checked`; the CLI never claims those files were verified. With
+  `--require-present` (API: `checkAttachments({ requirePresent: true })`) an absent
+  reproducible file becomes `BAD ... (reproduzivel ausente (sha256 nao verificado))`
+  and the check exits 1. `inspect` shows
   `MISSING(absent,reproducible;sha256-not-verified)` and
   `attachments_summary.missing_reproducible`.
 

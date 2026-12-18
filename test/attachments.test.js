@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -121,6 +121,10 @@ test("reproducible POR ARQUIVO aceita saída untracked (h5), confere hash se pre
   assert.equal(missing.verified, 0);
   assert.equal(missing.missingReproducible.length, 1);
   assert.equal(missing.missingReproducible[0].path, h5);
+  // --require-present transforma a ausência em erro
+  const strict = h.checkAttachments({ requirePresent: true });
+  assert.equal(strict.ok, false);
+  assert.match(strict.bad[0].why, /reproduzivel ausente/);
   const ins = h.inspect();
   assert.equal(ins.attachments[0].reproducible, true);
   assert.equal(ins.attachments[0].current.status, "missing");
@@ -169,4 +173,7 @@ test("CLI: evidence --reproducible-file marca só aquele arquivo", () => {
   assert.match(chk, /0 hash-verified, 1 missing reproducible \(hash not verified\)/);
   assert.match(chk, /ABSENT .*sha256 NOT checked/);
   assert.match(chk, /could not be verified/);
+  const strict = spawnSync(process.execPath, [cli, "attachments", "--check", "--require-present", "--registry", reg], { encoding: "utf8" });
+  assert.equal(strict.status, 1);
+  assert.match(strict.stderr, /BAD .*reproduzivel ausente/);
 });
