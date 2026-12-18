@@ -4,14 +4,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync, unlinkSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { HEP } from "../dist/index.js";
 
 const sha = (c) => c.repeat(40);
 const contentSha = (text) => createHash("sha256").update(text).digest("hex");
+
+function git(cwd, ...args) {
+  return execFileSync("git", ["-C", cwd, "-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { encoding: "utf8" });
+}
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "hep-inspect-"));
@@ -21,12 +25,17 @@ function setup() {
   writeFileSync(f1, "v1");
   writeFileSync(f2, "will disappear");
   writeFileSync(f3, "untouched");
+  git(dir, "init", "-q");
+  git(dir, "add", "f1.txt", "f2.txt", "f3.txt");
+  git(dir, "commit", "-q", "-m", "initial");
   const h = new HEP(join(dir, "registry.jsonl"));
   const id = h.propose("hyp under inspection", 0.5, "de-novo", [], undefined, "2026-01-01T00:00:00Z");
   const c1 = sha("a"), c2 = sha("b"), c1new = sha("c");
   h.attachEvidence(id, "analysis", "supports", 0.5, 0.7, "first evidence", "src1.log",
                    true, null, c1, "2026-01-02T00:00:00Z", [f1, f3]);
   writeFileSync(f1, "v2");
+  git(dir, "add", "f1.txt");
+  git(dir, "commit", "-q", "-m", "f1 v2");
   h.attachEvidence(id, "simulation", "supports", 0.7, 0.9, "second evidence", "src2.log",
                    true, null, c2, "2026-01-03T00:00:00Z", [f1, f2]);
   unlinkSync(f2);
@@ -64,6 +73,10 @@ test("inspect reports attachments, versions, integrity and resolved commits", ()
 
   const f3 = r.attachments.find((a) => a.path === files.f3);
   assert.equal(f3.current.status, "ok");
+  assert.equal(f3.current.git.status, "clean");
+  assert.equal(r.attachments_summary.git_clean, 3);
+  assert.equal(r.attachments_summary.untracked, 0);
+  assert.equal(r.attachments_summary.dirty, 0);
 
   // commit aliases resolvidos nos anexos e na lista de commits
   const first = r.attachments.find((a) => a.commit === commits.c1);

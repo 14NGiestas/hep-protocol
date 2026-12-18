@@ -14,6 +14,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { gitFileState, gitFileStates, type GitFileState } from "./git.js";
 
 export const VALID_STATES = new Set(["proposed", "under_test", "supported", "refuted", "dormant"] as const);
 export const VALID_MECH = new Set(["de-novo", "inspired-by", "refine", "merge"] as const);
@@ -72,6 +73,34 @@ export interface CommitAliasCheck {
   errors: string[];
 }
 
+/** Append-only move de arquivos/anexos entre repos (ex.: split do CheesyHam para
+ *  a dissertação, ou scripts migrados para cheesyham-experiments). */
+export interface RepoMovePathRule { from: string; to: string; }
+export interface RepoMovePayload {
+  from_repo: string;
+  to_repo: string;
+  from_url?: string;
+  to_url?: string;
+  /** Remapeamento opcional de paths: exato (`data/x.csv`) ou prefixo de diretório (`scripts/`). */
+  paths?: RepoMovePathRule[];
+  reason?: string;
+}
+export interface RepoMoveEvent {
+  seq: number;
+  ts: string;
+  payload: RepoMovePayload;
+}
+export interface ResolvedAttachmentLocation {
+  original_path: string;
+  path: string;
+  original_repo?: string;
+  repo?: string;
+  repo_url?: string;
+  chain: { repo?: string; path: string }[];
+  moved: boolean;
+  reason?: string;
+}
+
 export interface InspectOptions {
   /** Limit to one hypothesis (id). */
   hyp?: string;
@@ -79,7 +108,8 @@ export interface InspectOptions {
   atSeq?: number;
   /** Limit the view to events with ts <= atTime (ISO 8601). */
   atTime?: string;
-  /** Repo name used to disambiguate commit_alias resolution. */
+  /** Repo name used to disambiguate commit_alias resolution. For legacy attachment
+   *  pointers without an inline `repo`, it is also the initial repo for repo_move. */
   repo?: string;
 }
 export interface AttachmentCurrentState {
@@ -87,6 +117,8 @@ export interface AttachmentCurrentState {
   status: "ok" | "changed" | "missing";
   sha256?: string;
   size?: number;
+  /** Git estado do arquivo atual (strict: só tracked+clean reproduz num clone). */
+  git?: GitFileState;
 }
 export interface InspectAttachment {
   seq: number;
@@ -103,6 +135,9 @@ export interface InspectAttachment {
   commit_resolved?: ResolvedCommit;
   commit_error?: string;
   path: string;
+  repo?: string;
+  repo_path?: string;
+  location?: ResolvedAttachmentLocation;
   recorded: { sha256: string; size: number };
   current: AttachmentCurrentState;
 }
@@ -130,6 +165,7 @@ export interface InspectReport {
   attachments_summary: {
     pointers: number; unique_paths: number; unique_hashes: number;
     ok: number; changed: number; missing: number;
+    git_clean: number; untracked: number; dirty: number; outside_git: number;
   };
   attachment_versions: Record<string, AttachmentVersion[]>;
   commits: InspectCommitRef[];
@@ -201,7 +237,15 @@ function hid(): string { return `hyp_${randomBytes(3).toString("hex")}`; }
  *  propria cadeia cobre o anexo: editar o arquivo passa a ser DETECTAVEL por
  *  [[checkAttachments]], e a tabela ao lado do registry vira so' um indice
  *  reconstruivel (nunca uma fonte de confianca). */
-export interface AttachmentPointer { path: string; sha256: string; size: number; }
+export interface AttachmentPointer {
+  path: string;
+  sha256: string;
+  size: number;
+  /** Identidade do repo git onde o arquivo está rastreado (remote.origin.url ou basename do root). */
+  repo?: string;
+  /** Path relativo à raiz do repo git (POSIX); path continua sendo o path gravado. */
+  repo_path?: string;
+}
 
 function pointerOf(path: string): AttachmentPointer {
   const bytes = readFileSync(path);
@@ -345,7 +389,19 @@ export class HEP {
     const payload: Record<string, unknown> = { hyp, kind, direction, prior: Number(prior), updated: effectiveUpdated, bpb, commit, rationale, source, validated, insufficient: needsValidation && !validated };
     // keep alias "evidence" for backward compat with hep.py logs
     if (files.length) {
-      const ap = files.map(pointerOf);
+      // STRICT: anexo precisa estar versionado no Git e limpo no HEAD. Arquivo
+      // untracked/modificado não sobrevive a um clone; é mais estrito que o Nix
+      // (que ainda aceita working tree dirty de arquivo rastreado).
+      const ap = files.map((file) => {
+        const gs = gitFileState(file);
+        if (gs.status !== "clean") {
+          throw new Error(`attachment must be committed and clean in git: ${file} [${gs.status}]${gs.error ? ` — ${gs.error}` : ""}`);
+        }
+        const ptr = pointerOf(file);
+        if (gs.repoId) ptr.repo = gs.repoId;
+        if (gs.repoPath) ptr.repo_path = gs.repoPath;
+        return ptr;
+      });
       (payload as Record<string, unknown>).attachments = ap;
       // indice ao lado do registry: conveniencia reconstruivel, nao fonte de confianca
       appendFileSync(attachmentsPathOf(this.path),
@@ -522,6 +578,94 @@ export class HEP {
     return out;
   }
   list_commit_maps = this.listCommitMaps;
+
+  /** Move append-only de anexos/repos: registra que arquivos de `from_repo` agora
+   *  vivem em `to_repo` (similar ao commit_alias, para localização de anexos).
+   *  `paths` permite remapear paths exatos ou prefixos de diretório (`scripts/`). */
+  recordRepoMove(fromRepo: string, toRepo: string, opts: { fromUrl?: string; toUrl?: string; paths?: RepoMovePathRule[]; reason?: string; ts?: string } = {}): HEPEvent {
+    const from = String(fromRepo ?? "").trim();
+    const to = String(toRepo ?? "").trim();
+    if (!from || !to) throw new Error("repo move requires --from-repo and --to-repo");
+    if (from === to) throw new Error(`refusing identity repo move: ${from}`);
+    const paths = (opts.paths ?? []).map((r) => {
+      const f = String(r.from ?? "").trim();
+      const t = String(r.to ?? "").trim();
+      if (!f || !t) throw new Error("repo move --path-map requires non-empty FROM=TO");
+      return { from: f, to: t };
+    });
+    const payload: RepoMovePayload = { from_repo: from, to_repo: to };
+    if (opts.fromUrl) payload.from_url = opts.fromUrl;
+    if (opts.toUrl) payload.to_url = opts.toUrl;
+    if (paths.length) payload.paths = paths;
+    if (opts.reason) payload.reason = opts.reason;
+    return this.append("repo_move", payload, opts.ts);
+  }
+  record_repo_move = this.recordRepoMove;
+
+  listRepoMoves(): RepoMoveEvent[] {
+    const out: RepoMoveEvent[] = [];
+    for (const ev of this.events()) {
+      if (ev.type !== "repo_move") continue;
+      out.push({ seq: ev.seq, ts: ev.ts, payload: ev.payload as RepoMovePayload });
+    }
+    return out;
+  }
+  list_repo_moves = this.listRepoMoves;
+
+  /** Resolve a localização atual de um anexo através dos eventos `repo_move`. */
+  resolveAttachmentLocation(pathOrPointer: string | { path: string; repo?: string }, opts: { repo?: string } = {}): ResolvedAttachmentLocation {
+    return this.resolveAttachmentLocationFrom(pathOrPointer, this.events(), opts);
+  }
+  resolve_attachment_location = this.resolveAttachmentLocation;
+
+  private resolveAttachmentLocationFrom(
+    pathOrPointer: string | { path: string; repo?: string },
+    events: HEPEvent[],
+    opts: { repo?: string } = {},
+  ): ResolvedAttachmentLocation {
+    const pointer = typeof pathOrPointer === "string" ? { path: pathOrPointer } : pathOrPointer;
+    const original_path = pointer.path;
+    let path = pointer.path;
+    let repo: string | undefined = pointer.repo ?? opts.repo;
+    const original_repo = repo;
+    const chain: { repo?: string; path: string }[] = [{ ...(repo ? { repo } : {}), path }];
+    let moved = false;
+    let repo_url: string | undefined;
+    let reason: string | undefined;
+
+    for (const ev of events) {
+      if (ev.type !== "repo_move") continue;
+      const mv = ev.payload as RepoMovePayload;
+      if (repo === undefined) break;
+      const matches = repo === mv.from_repo || (mv.from_url !== undefined && repo === mv.from_url);
+      if (!matches) continue;
+      // apply the most specific path rule (exact match or directory prefix ending in '/')
+      let next = path;
+      if (Array.isArray(mv.paths) && mv.paths.length) {
+        const rules = mv.paths
+          .filter((r) => path === r.from || (r.from.endsWith("/") && path.startsWith(r.from)))
+          .sort((a, b) => b.from.length - a.from.length);
+        if (rules.length) {
+          const r = rules[0];
+          next = r.from.endsWith("/") ? r.to + path.slice(r.from.length) : r.to;
+        }
+      }
+      path = next;
+      repo = mv.to_repo;
+      repo_url = mv.to_url;
+      if (mv.reason) reason = mv.reason;
+      moved = true;
+      chain.push({ repo, path });
+    }
+    return {
+      original_path, path,
+      ...(original_repo ? { original_repo } : {}),
+      ...(repo ? { repo } : {}),
+      ...(repo_url ? { repo_url } : {}),
+      chain, moved,
+      ...(reason ? { reason } : {}),
+    };
+  }
 
   /** Resolve um SHA gravado em evidence pelos aliases commit_alias (em cadeia).
    *  Sem `repo`, exige que o SHA não apareça em mais de um repo (senão ambíguo). */
@@ -711,8 +855,8 @@ export class HEP {
       statCache.set(path, out);
       return out;
     };
-    const currentOf = (rec: AttachmentPointer): AttachmentCurrentState => {
-      const cur = rawCurrent(rec.path);
+    const currentOf = (rec: AttachmentPointer, checkPath: string): AttachmentCurrentState => {
+      const cur = rawCurrent(checkPath);
       if (!cur.exists) return { exists: false, status: "missing" };
       if (cur.sha256 === rec.sha256 && cur.size === rec.size) {
         return { exists: true, status: "ok", sha256: cur.sha256, size: cur.size };
@@ -723,6 +867,7 @@ export class HEP {
     const attachments: InspectAttachment[] = [];
     const versionAcc = new Map<string, Map<string, { sha256: string; size: number; seqs: number[]; hyps: string[] }>>();
     const commitAcc = new Map<string, { evidence_count: number; first_seq: number }>();
+    const pathOfEntry: string[] = [];
 
     for (const e of viewEvents) {
       if (e.type !== "evidence" && e.type !== "attach_evidence") continue;
@@ -741,11 +886,15 @@ export class HEP {
       const ats = Array.isArray(p.attachments) ? (p.attachments as AttachmentPointer[]) : [];
       for (const a of ats) {
         if (!a || typeof a.path !== "string" || typeof a.sha256 !== "string" || typeof a.size !== "number") continue;
+        const location = this.resolveAttachmentLocationFrom(a, cutoffEvents, { repo: opts.repo });
         const entry: InspectAttachment = {
           seq: e.seq, ts: e.ts, hyp, path: a.path,
           recorded: { sha256: a.sha256, size: a.size },
-          current: currentOf(a),
+          current: currentOf(a, location.path),
+          location,
         };
+        if (typeof a.repo === "string") entry.repo = a.repo;
+        if (typeof a.repo_path === "string") entry.repo_path = a.repo_path;
         if (typeof p.kind === "string") entry.kind = p.kind;
         if (typeof p.direction === "string") entry.direction = p.direction;
         if (typeof p.validated === "boolean") entry.validated = p.validated;
@@ -759,15 +908,28 @@ export class HEP {
           if (resolveError) entry.commit_error = resolveError;
         }
         attachments.push(entry);
+        pathOfEntry.push(location.path);
 
-        let bySha = versionAcc.get(a.path);
-        if (!bySha) { bySha = new Map(); versionAcc.set(a.path, bySha); }
+        let bySha = versionAcc.get(location.path);
+        if (!bySha) { bySha = new Map(); versionAcc.set(location.path, bySha); }
         let v = bySha.get(a.sha256);
         if (!v) { v = { sha256: a.sha256, size: a.size, seqs: [], hyps: [] }; bySha.set(a.sha256, v); }
         if (!v.seqs.includes(e.seq)) v.seqs.push(e.seq);
         if (!v.hyps.includes(hyp)) v.hyps.push(hyp);
       }
     }
+
+    // Git estado em batch (agrupa por repo root; 1 spawn por comando por repo).
+    const existing = [...new Set(pathOfEntry.filter((p) => existsSync(p)))];
+    const gitStates = gitFileStates(existing);
+    const gitByPath = new Map(existing.map((p, i) => [p, gitStates[i]]));
+    attachments.forEach((entry, i) => {
+      const p = pathOfEntry[i];
+      if (entry.current.exists) {
+        const gs = gitByPath.get(p);
+        if (gs) entry.current.git = gs;
+      }
+    });
 
     const attachment_versions: Record<string, AttachmentVersion[]> = {};
     for (const path of [...versionAcc.keys()].sort()) {
@@ -782,6 +944,10 @@ export class HEP {
       ok: attachments.filter((a) => a.current.status === "ok").length,
       changed: attachments.filter((a) => a.current.status === "changed").length,
       missing: attachments.filter((a) => a.current.status === "missing").length,
+      git_clean: attachments.filter((a) => a.current.git?.status === "clean").length,
+      untracked: attachments.filter((a) => a.current.git?.status === "untracked").length,
+      dirty: attachments.filter((a) => a.current.git?.status === "dirty").length,
+      outside_git: attachments.filter((a) => a.current.git?.status === "outside-git").length,
     };
 
     const commits: InspectCommitRef[] = [...commitAcc.entries()]
@@ -820,18 +986,36 @@ export class HEP {
     const bad: { hyp: string; path: string; why: string }[] = [];
     let checked = 0;
     if (!existsSync(this.path)) return { ok: true, checked: 0, bad };
-    for (const line of readFileSync(this.path, "utf8").split("\n")) {
-      const s = line.trim(); if (!s) continue;
-      let e: HEPEvent; try { e = JSON.parse(s) as HEPEvent; } catch { continue; }
+    const events = this.events();
+    const pendingGit: { hyp: string; path: string }[] = [];
+    for (const e of events) {
+      if (e.type !== "evidence" && e.type !== "attach_evidence") continue;
       const at = (e.payload as { attachments?: AttachmentPointer[] })?.attachments;
       const hyp = (e.payload as { hyp?: string })?.hyp ?? "?";
       for (const a of at ?? []) {
         checked += 1;
-        if (!existsSync(a.path)) { bad.push({ hyp, path: a.path, why: "sumiu" }); continue; }
-        const now = pointerOf(a.path);
-        if (now.sha256 !== a.sha256) bad.push({ hyp, path: a.path, why: "conteudo mudou" });
-        else if (now.size !== a.size) bad.push({ hyp, path: a.path, why: "tamanho diferente" });
+        const loc = this.resolveAttachmentLocationFrom(a, events);
+        const path = loc.path;
+        if (!existsSync(path)) { bad.push({ hyp, path, why: "sumiu" }); continue; }
+        const now = pointerOf(path);
+        if (now.sha256 !== a.sha256) { bad.push({ hyp, path, why: "conteudo mudou" }); continue; }
+        if (now.size !== a.size) { bad.push({ hyp, path, why: "tamanho diferente" }); continue; }
+        pendingGit.push({ hyp, path });
       }
+    }
+    // STRICT: além de bater o conteúdo, o arquivo precisa estar commitado e
+    // limpo no Git, senão um clone não reproduz esta evidence.
+    const uniquePaths = [...new Set(pendingGit.map((p) => p.path))];
+    const gitStates = gitFileStates(uniquePaths);
+    const gitMap = new Map(uniquePaths.map((p, i) => [p, gitStates[i]]));
+    for (const { hyp, path } of pendingGit) {
+      const gs = gitMap.get(path)!;
+      if (gs.status === "clean") continue;
+      const why = gs.status === "untracked" ? "untracked (fora do git)"
+        : gs.status === "dirty" ? "dirty (difere do HEAD)"
+        : gs.status === "outside-git" ? "fora de um repo git"
+        : `git: ${gs.status}`;
+      bad.push({ hyp, path, why });
     }
     return { ok: bad.length === 0, checked, bad };
   }

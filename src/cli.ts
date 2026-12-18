@@ -25,6 +25,10 @@ Usage:
   hep commit-map --list [--repo NAME]
   hep resolve-commit <sha> [--repo NAME] [--json]
   hep check-commits          # valida o grafo de aliases de commit
+  hep repo-move --from-repo NAME --to-repo NAME [--from-url URL] [--to-url URL]
+                [--path-map FROM=TO ...] [--reason "..."]
+  hep repo-move --list [--json]   # move de anexos entre repos (append-only)
+  hep resolve-attachment <path> [--repo NAME] [--json]
   hep verify
   hep status
   hep tree [--registry PATH] [--type auto|hep|ckpt] [--no-color]
@@ -51,6 +55,11 @@ function parseMapSpec(spec: string): CommitMapping {
   const val = spec.slice(i + 1).trim();
   if (/^(pruned|deleted|null)$/i.test(val) || /^0+$/.test(val)) return { old, new: null, status: "pruned" };
   return { old, new: val, status: "rewritten" };
+}
+function parsePathMap(spec: string): { from: string; to: string } {
+  const i = spec.indexOf("=");
+  if (i <= 0 || i === spec.length - 1) throw new Error(`--path-map expects FROM=TO (got "${spec}")`);
+  return { from: spec.slice(0, i).trim(), to: spec.slice(i + 1).trim() };
 }
 
 const cmd = process.argv[2];
@@ -130,7 +139,7 @@ try {
       console.log(`commit aliases: ${ca.ok ? "ok" : "BAD"} (${ca.checked} checked)`);
       for (const e of ca.errors) console.error(`BAD ${e}`);
       const s = report.attachments_summary;
-      console.log(`attachments: ${s.pointers} pointer(s), ${s.unique_paths} path(s), ${s.unique_hashes} hash(es): ok=${s.ok} changed=${s.changed} missing=${s.missing}`);
+      console.log(`attachments: ${s.pointers} pointer(s), ${s.unique_paths} path(s), ${s.unique_hashes} hash(es): ok=${s.ok} changed=${s.changed} missing=${s.missing} git(clean=${s.git_clean} untracked=${s.untracked} dirty=${s.dirty} outside=${s.outside_git})`);
       console.log(`hypotheses: ${Object.keys(report.hypotheses).length}   commits referenced: ${report.commits.length}`);
       for (const [id, d] of Object.entries(report.hypotheses)) {
         console.log(`  ${id}  ${d.state}  P=${d.belief.toFixed(2)}  evidence=${d.evidence.length}  ${d.statement.slice(0, 70)}`);
@@ -146,7 +155,9 @@ try {
       }
       for (const a of report.attachments) {
         const cur = a.current.status === "ok" ? "ok" : a.current.status === "missing" ? "MISSING" : `CHANGED(now sha256=${a.current.sha256 ?? "?"} size=${a.current.size ?? "?"})`;
-        console.log(`  ${cur}  seq=${a.seq}  ${a.hyp}  ${a.path}  sha256=${a.recorded.sha256}  size=${a.recorded.size}` + (a.commit_resolved ? `  commit->${a.commit_resolved.commit ?? "pruned"}` : ""));
+        const git = a.current.git ? `  git=${a.current.git.status}` : "";
+        const loc = a.location?.moved ? `  located=${a.location.repo ?? "?"}:${a.location.path}` : "";
+        console.log(`  ${cur}${git}  seq=${a.seq}  ${a.hyp}  ${a.path}  sha256=${a.recorded.sha256}  size=${a.recorded.size}` + (a.commit_resolved ? `  commit->${a.commit_resolved.commit ?? "pruned"}` : "") + loc);
       }
       if (flag("events")) {
         console.log("events:");
@@ -201,6 +212,35 @@ try {
       process.exit(1);
     }
     console.log("commit aliases ok");
+  } else if (cmd === "repo-move") {
+    if (flag("list")) {
+      const moves = h.listRepoMoves();
+      if (flag("json")) console.log(JSON.stringify(moves, null, 2));
+      else {
+        for (const ev of moves) {
+          console.log(`seq ${ev.seq} ${ev.ts} ${ev.payload.from_repo} -> ${ev.payload.to_repo}` +
+            `${ev.payload.paths?.length ? ` paths=${ev.payload.paths.map((p) => `${p.from}=>${p.to}`).join(",")}` : ""}`);
+        }
+      }
+    } else {
+      const from = arg("from-repo"), to = arg("to-repo");
+      if (!from || !to) throw new Error("--from-repo and --to-repo required");
+      const ev = h.recordRepoMove(from, to, {
+        fromUrl: arg("from-url"),
+        toUrl: arg("to-url"),
+        paths: argAll("path-map").map(parsePathMap),
+        reason: arg("reason"),
+        ts: at,
+      });
+      console.log(`recorded repo move ${from} -> ${to} (seq ${ev.seq})`);
+    }
+  } else if (cmd === "resolve-attachment") {
+    const pos = process.argv[3] && !process.argv[3].startsWith("-") ? process.argv[3] : undefined;
+    const p = arg("path") ?? pos;
+    if (!p) throw new Error("resolve-attachment needs a path (positional or --path)");
+    const r = h.resolveAttachmentLocation(p, { repo: arg("repo") });
+    if (flag("json")) console.log(JSON.stringify(r, null, 2));
+    else console.log(`${r.original_path}${r.original_repo ? ` [${r.original_repo}]` : ""} -> ${r.path}${r.repo ? ` [${r.repo}]` : ""}${r.moved ? "" : " (unmoved)"}`);
   } else if (cmd === "list" || cmd === "status") {
     const s = h.status();
     if (flag("json")) { console.log(JSON.stringify(s, null, 2)); }
